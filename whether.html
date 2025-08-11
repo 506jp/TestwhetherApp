@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="ja">
+
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>日本向けリアルタイム気象ビューア（重なり解消）</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet/dist/leaflet.js" defer></script>
+    <style>
+        html,
+        body {
+            height: 100%;
+        }
+
+        #map {
+            width: 100%;
+            height: 100%;
+        }
+
+        .dark-ui {
+            background: #0b0f14;
+            color: #e5e7eb;
+        }
+
+        .dark-card {
+            background: #10161d;
+            border-color: #1f2937;
+        }
+
+        .legend-gradient {
+            background: linear-gradient(90deg, #bfbfbf 0%, #bfbfbf 2%, #8fb3ff 15%, #4c78ff 25%, #3bb3ff 35%, #00ffff 45%, #9be000 55%, #ffd000 65%, #ff8c00 75%, #ff0000 85%, #b30059 100%);
+        }
+
+        .leaflet-container {
+            width: 100%;
+            height: 100%;
+        }
+
+        .pin-dot {
+            width: 18px;
+            height: 18px;
+            background: #fb8b23;
+            border: 2px solid #fff;
+            border-radius: 50%;
+            box-shadow: 0 0 0 2px rgba(0, 0, 0, .25);
+        }
+    </style>
+</head>
+
+<body class="dark-ui">
+    <main class="h-[100vh] flex flex-col md:flex-row">
+        <!-- 地図 -->
+        <section
+            class="w-full md:w-[70%] md:h-full relative border-b md:border-b-0 md:border-r border-slate-700 h-[42vh] md:!h-full">
+            <div id="map" role="region" aria-label="現在地の地図" class="relative z-10"></div>
+
+            <!-- 位置/更新オーバーレイ（左上）。下にズームが来るようJSでコントロールのtopを調整 -->
+            <div id="map-meta"
+                class="absolute top-2 left-2 z-20 bg-black/50 text-white rounded-md px-3 py-1 text-sm max-w-[90%] md:max-w-[65%] pointer-events-none shadow">
+                位置: 取得中… / 更新: --
+            </div>
+
+            <!-- 右上：更新／現在地 -->
+            <div class="absolute top-3 right-3 z-20 flex flex-col gap-2">
+                <button id="manualRefreshFab"
+                    class="bg-white/80 hover:bg-white text-black border border-slate-400 rounded-full px-3 py-1 text-sm shadow"
+                    title="更新" aria-label="更新">更新</button>
+                <button id="locateFab"
+                    class="bg-white/80 hover:bg-white text-black border border-slate-400 rounded-full px-3 py-1 text-sm shadow"
+                    title="現在地" aria-label="現在地">現在地</button>
+            </div>
+        </section>
+
+        <!-- カード群 -->
+        <aside
+            class="w-full md:w-[30%] md:h-full overflow-y-auto p-4 flex flex-col gap-3 md:gap-4 h-[calc(100vh-42vh)] md:!h-full">
+            <div class="dark-card border rounded-2xl p-4">
+                <div class="flex items-center justify-between">
+                    <h2 class="font-semibold">雨雲レーダー</h2>
+                    <div class="flex items-center gap-2">
+                        <button id="liveBackBtn"
+                            class="px-3 py-1 rounded border border-slate-600 hover:bg-slate-800 text-sm">現在</button>
+                        <button id="playBtn"
+                            class="px-3 py-1 rounded border border-slate-600 hover:bg-slate-800 text-sm">予想</button>
+                    </div>
+                </div>
+                <div class="mx-auto mt-2 px-1">
+                    <div class="legend-gradient h-3 rounded"></div>
+                    <div class="flex justify-between text-xs text-slate-300 mt-1">
+                        <span>現在</span><span>5</span><span>10</span><span>20</span><span>30</span><span>50</span><span>80</span><span>(mm/h)</span>
+                    </div>
+                </div>
+                <div class="mt-3 flex items-center gap-3">
+                    <div class="text-sky-400 text-sm w-16 shrink-0 text-center">現在</div>
+                    <input id="timeRange" type="range" min="0" max="0" step="1" value="0" class="w-full">
+                    <div id="timeLabel" class="w-[84px] text-right tabular-nums text-sky-400">--:--</div>
+                </div>
+            </div>
+
+            <div class="grid grid-cols-2 md:grid-cols-1 gap-3 md:gap-4">
+                <div class="dark-card border rounded-2xl p-4">
+                    <div class="flex items-center justify-between mb-2">
+                        <h2 class="font-semibold">現在の警報・注意報</h2>
+                        <span id="warning-updated" class="text-xs text-slate-400">--</span>
+                    </div>
+                    <div id="warnings" class="text-sm text-slate-300" aria-live="polite">取得中…</div>
+                    <p class="text-[11px] text-slate-500 mt-2">データ: 気象庁 防災情報オープンデータ</p>
+                </div>
+
+                <div class="dark-card border rounded-2xl p-4">
+                    <h2 class="font-semibold mb-2">現在の気象</h2>
+                    <div class="text-sm grid grid-cols-3 gap-2">
+                        <div>風速<br><span id="wind">--</span></div>
+                        <div>湿度<br><span id="hum">--</span></div>
+                        <div>気圧<br><span id="pres">--</span></div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="dark-card border rounded-2xl p-4">
+                <h2 class="font-semibold mb-2">現在地の座標・標高</h2>
+                <div class="text-sm">
+                    <div>緯度: <span id="lat">--</span></div>
+                    <div>経度: <span id="lon">--</span></div>
+                    <div>標高: <span id="elev">--</span></div>
+                </div>
+                <p class="text-[11px] text-slate-500 mt-2">標高データ: Open‑Meteo Elevation（SRTM/GMTED）</p>
+            </div>
+        </aside>
+    </main>
+
+    <script>
+        // ====== 共通 ======
+        const DEFAULT_POS = { lat: 35.681236, lon: 139.767125 };
+        const WMO_JA = { 0: "快晴", 1: "晴れ", 2: "薄曇り", 3: "曇り", 45: "霧", 48: "霧（着氷）", 51: "霧雨(弱)", 53: "霧雨(中)", 55: "霧雨(強)", 56: "着氷性霧雨(弱)", 57: "着氷性霧雨(強)", 61: "雨(弱)", 63: "雨(中)", 65: "雨(強)", 66: "着氷性雨(弱)", 67: "着氷性雨(強)", 71: "雪(弱)", 73: "雪(中)", 75: "雪(強)", 77: "雪粒", 80: "にわか雨(弱)", 81: "にわか雨(中)", 82: "にわか雨(強)", 85: "にわか雪(弱)", 86: "にわか雪(強)", 95: "雷雨", 96: "雷雨(雹:弱)", 99: "雷雨(雹:強)" };
+        const PREF_TO_JMA_CODE = { "北海道": "010000", "青森県": "020000", "岩手県": "030000", "宮城県": "040000", "秋田県": "050000", "山形県": "060000", "福島県": "070000", "茨城県": "080000", "栃木県": "090000", "群馬県": "100000", "埼玉県": "110000", "千葉県": "120000", "東京都": "130000", "神奈川県": "140000", "新潟県": "150000", "富山県": "160000", "石川県": "170000", "福井県": "180000", "山梨県": "190000", "長野県": "200000", "岐阜県": "210000", "静岡県": "220000", "愛知県": "230000", "三重県": "240000", "滋賀県": "250000", "京都府": "260000", "大阪府": "270000", "兵庫県": "280000", "奈良県": "290000", "和歌山県": "300000", "鳥取県": "310000", "島根県": "320000", "岡山県": "330000", "広島県": "340000", "山口県": "350000", "徳島県": "360000", "香川県": "370000", "愛媛県": "380000", "高知県": "390000", "福岡県": "400000", "佐賀県": "410000", "長崎県": "420000", "熊本県": "430000", "大分県": "440000", "宮崎県": "450000", "鹿児島県": "460100", "沖縄県": "471000" };
+        const wmoToEmoji = (c) => c == null ? "⬜" : [0, 1].includes(c) ? "☀️" : [2, 3].includes(c) ? "☁️" : [45, 48].includes(c) ? "🌫️" : [51, 53, 55, 61, 63, 65, 80, 81, 82].includes(c) ? "🌧️" : [71, 73, 75, 85, 86, 77].includes(c) ? "🌨️" : [95, 96, 99].includes(c) ? "⛈️" : "❔";
+
+        let pos = { ...DEFAULT_POS }, addressText = "", prefName = "東京都", current = {}, warnings = [], warningUpdatedAt = "", elevation = null;
+        let liveLayer = null, latestTime = null, lastTimesFetch = 0, nowcastTimes = [], nowcastIndex = 0, nowcastLayers = [], playing = false, playTimer = null;
+
+        const elMapMeta = document.getElementById("map-meta");
+        const elWarnings = document.getElementById("warnings");
+        const elWarningUpdated = document.getElementById("warning-updated");
+        const elLat = document.getElementById("lat");
+        const elLon = document.getElementById("lon");
+        const elElev = document.getElementById("elev");
+        const elWind = document.getElementById("wind");
+        const elHum = document.getElementById("hum");
+        const elPres = document.getElementById("pres");
+        const elTimeRange = document.getElementById("timeRange");
+        const elTimeLabel = document.getElementById("timeLabel");
+        const elPlayBtn = document.getElementById("playBtn");
+        const elLiveBackBtn = document.getElementById("liveBackBtn");
+        const elManualRefreshFab = document.getElementById("manualRefreshFab");
+        const elLocateFab = document.getElementById("locateFab");
+
+        function adjustZoomControlOffset() {
+            const ctl = document.querySelector('#map .leaflet-top.leaflet-left');
+            if (!ctl) return;
+            const box = elMapMeta;
+            const h = box ? box.getBoundingClientRect().height : 0;
+            ctl.style.top = (h + 8) + 'px'; // overlay高さ+余白8pxぶん下げる
+        }
+
+        function setMapMeta() {
+            const loc = addressText || prefName || "取得中…";
+            const time = current.time ? new Date(current.time).toLocaleString("ja-JP") : "--";
+            elMapMeta.textContent = `位置: ${loc} / 更新: ${time}`;
+            // テキスト更新で高さが変わる可能性 → コントロール位置も再調整
+            adjustZoomControlOffset();
+        }
+
+        function setCoordCard() { elLat.textContent = pos.lat.toFixed(6); elLon.textContent = pos.lon.toFixed(6); elElev.textContent = elevation != null ? `${elevation.toFixed(0)} m` : "--"; }
+        function setWindHumPresCard() { elWind.textContent = current.wind_speed_10m != null ? `${current.wind_speed_10m.toFixed(1)} m/s` : "--"; elHum.textContent = current.relative_humidity_2m != null ? `${current.relative_humidity_2m}%` : "--"; elPres.textContent = current.surface_pressure != null ? `${current.surface_pressure.toFixed(1)} hPa` : "--"; }
+        function renderWarnings() {
+            elWarningUpdated.textContent = warningUpdatedAt ? new Date(warningUpdatedAt).toLocaleString("ja-JP") : "--";
+            if (!warnings.length) { elWarnings.textContent = "発表なし"; return; }
+            const ul = document.createElement("ul"); ul.className = "space-y-1 text-sm";
+            warnings.slice(0, 30).forEach(w => { const li = document.createElement("li"); li.className = "px-2 py-1 rounded bg-amber-100/10 border border-amber-300/30"; li.textContent = w; ul.appendChild(li); });
+            elWarnings.innerHTML = ""; elWarnings.appendChild(ul);
+        }
+
+        // 地図
+        let map, marker, circle, baseLayer;
+        function ensureMap() {
+            if (!window.L || map) return;
+            map = L.map("map", { zoomControl: true }).setView([pos.lat, pos.lon], 13);
+            baseLayer = L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { attribution: '&copy; OpenStreetMap contributors', maxZoom: 19, zIndex: 1 }).addTo(map);
+            baseLayer.on("load", () => { const c = baseLayer.getContainer(); if (c) c.style.filter = "grayscale(20%) brightness(0.6) contrast(1.2)"; });
+            L.control.scale({ position: "bottomleft", imperial: false, metric: true }).addTo(map);
+            circle = L.circle([pos.lat, pos.lon], { radius: 400, color: "#38bdf8", opacity: 0.7, weight: 1, zIndex: 450 }).addTo(map);
+            const pinIcon = L.divIcon({ className: "", html: '<div class="pin-dot"></div>', iconSize: [22, 22], iconAnchor: [11, 11] });
+            marker = L.marker([pos.lat, pos.lon], { zIndexOffset: 500, icon: pinIcon }).addTo(map);
+            updateMarkerPopup();
+            liveLayer = L.tileLayer("", { opacity: 0.85, zIndex: 400, tileSize: 256, minZoom: 5, maxNativeZoom: 10, maxZoom: 19, crossOrigin: true }).addTo(map);
+
+            // Mapが出来たタイミングで一度オフセット調整
+            setTimeout(adjustZoomControlOffset, 0);
+        }
+        function updateMapPosition() { if (!map) return; map.setView([pos.lat, pos.lon], map.getZoom()); marker && marker.setLatLng([pos.lat, pos.lon]); circle && circle.setLatLng([pos.lat, pos.lon]); }
+        function updateMarkerPopup() {
+            if (!marker) return;
+            const emoji = wmoToEmoji(current.weather_code), label = (WMO_JA[current.weather_code ?? -1] ?? "ー"), temp = current.temperature_2m != null ? `${current.temperature_2m.toFixed(1)}°C` : "--", feel = current.apparent_temperature != null ? `${current.apparent_temperature.toFixed(1)}°C` : "--", hum = current.relative_humidity_2m != null ? `${current.relative_humidity_2m}%` : "--", precip = current.precipitation != null ? `${current.precipitation.toFixed(1)} mm` : "--", wind = current.wind_speed_10m != null ? `${current.wind_speed_10m.toFixed(1)} m/s` : "--";
+            marker.bindPopup(`<div class="text-sm"><div class="font-semibold mb-1">現在の気象</div><div class="flex items-center gap-2 text-lg mb-1"><span>${emoji}</span><span>${label}</span></div><div>気温: ${temp}（体感 ${feel}）</div><div>湿度: ${hum} / 降水: ${precip}</div><div>風速: ${wind}</div></div>`);
+        }
+
+        // レーダー
+        const digitsOnly = s => (s || "").replace(/\\D/g, "");
+        const parseJmaDigitsToDate = s => { const d = digitsOnly(s || ""); if (d.length < 12) return null; const y = +d.slice(0, 4), m = +d.slice(4, 6) - 1, day = +d.slice(6, 8), h = +d.slice(8, 10), mi = +d.slice(10, 12), se = d.length >= 14 ? +d.slice(12, 14) : 0; return new Date(y, m, day, h, mi, se); };
+        const hhmmFromJma = s => { const dt = parseJmaDigitsToDate(s); return dt ? dt.toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" }) : "--:--"; };
+        async function fetchLatestTimes() { try { const res = await fetch("https://www.jma.go.jp/bosai/jmatile/data/nowc/targetTimes_N1.json"); const arr = await res.json(); const last = arr[arr.length - 1]; return { base: digitsOnly(last?.basetime || last?.baseTime), valid: digitsOnly(last?.validtime || last?.validTime), label: hhmmFromJma(last?.validtime || last?.validTime) }; } catch { return latestTime; } }
+        async function refreshLiveNowcast(force = false) { const now = Date.now(); if (!force && now - lastTimesFetch < 30000) return; lastTimesFetch = now; const t = await fetchLatestTimes(); if (!t || !t.base || !t.valid) return; const changed = !latestTime || latestTime.base !== t.base || latestTime.valid !== t.valid; latestTime = t; if (changed && liveLayer) { const template = `https://www.jma.go.jp/bosai/jmatile/data/nowc/${t.base}/none/${t.valid}/surf/hrpns/{z}/{x}/{y}.png`; liveLayer.setUrl(template); } }
+        async function loadNowcastTimes() { const res = await fetch("https://www.jma.go.jp/bosai/jmatile/data/nowc/targetTimes_N1.json"); const arr = await res.json(); nowcastTimes = arr.map(o => ({ base: digitsOnly(o?.basetime || o?.baseTime), valid: digitsOnly(o?.validtime || o?.validTime), label: hhmmFromJma(o?.validtime || o?.validTime) })).filter(t => t.base && t.valid); elTimeRange.max = String(Math.max(0, nowcastTimes.length - 1)); elTimeRange.value = String(nowcastTimes.length - 1); nowcastIndex = nowcastTimes.length - 1; elTimeLabel.textContent = nowcastTimes[nowcastIndex]?.label ?? "--:--"; nowcastLayers.forEach(l => map && map.removeLayer(l)); nowcastLayers = nowcastTimes.map(t => { const template = `https://www.jma.go.jp/bosai/jmatile/data/nowc/${t.base}/none/${t.valid}/surf/hrpns/{z}/{x}/{y}.png`; const layer = L.tileLayer(template, { opacity: 0, zIndex: 420, tileSize: 256, minZoom: 5, maxNativeZoom: 10, maxZoom: 19, crossOrigin: true }); layer.addTo(map); return layer; }); updateNowcastOpacity(); }
+        function updateNowcastOpacity() { nowcastLayers.forEach((l, i) => l.setOpacity(i === nowcastIndex ? 0.85 : 0)); elTimeLabel.textContent = nowcastTimes[nowcastIndex]?.label ?? "--:--"; }
+        function startPlay() { if (playing) return; playing = true; elPlayBtn.textContent = "停止"; liveLayer && liveLayer.setOpacity(0); playTimer = setInterval(() => { nowcastIndex = (nowcastIndex + 1) % nowcastTimes.length; elTimeRange.value = String(nowcastIndex); updateNowcastOpacity(); }, 700); }
+        function stopPlay() { playing = false; elPlayBtn.textContent = "予想"; if (playTimer) clearInterval(playTimer); }
+        function showTimelineOnce() { liveLayer && liveLayer.setOpacity(0); updateNowcastOpacity(); }
+        function backToLive() { stopPlay(); nowcastLayers.forEach(l => l.setOpacity(0)); liveLayer && liveLayer.setOpacity(0.85); }
+
+        // 逆ジオ・標高・現在値
+        function haversine(lat1, lon1, lat2, lon2) { const R = 6371000, toRad = x => x * Math.PI / 180; const dLat = toRad(lat2 - lat1), dLon = toRad(lon2 - lon1); const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(a)); }
+        let lastRGCTime = 0, lastRGCLat = pos.lat, lastRGCLon = pos.lon;
+        function shouldReverseGeocode(newLat, newLon) { const now = Date.now(); const dist = haversine(newLat, newLon, lastRGCLat, lastRGCLon); return (now - lastRGCTime > 15000) || (dist > 150); }
+        async function reverseGeocodeDetailed(lat, lon) { try { const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}&accept-language=ja`; const res = await fetch(url, { headers: { "Accept": "application/json" } }); const j = await res.json(); const a = j?.address || {}; prefName = a.state || prefName; const ward = a.city || a.town || a.village || a.municipality || a.county || ""; const sub = a.suburb || a.quarter || a.neighbourhood || a.hamlet || a.residential || a.ward || ""; const road = a.road || ""; const house = a.house_number ? `${a.house_number}` : ""; const candidate = [prefName, ward, sub, road, house].filter(Boolean).join(" "); addressText = candidate || (j?.display_name || prefName); lastRGCTime = Date.now(); lastRGCLat = lat; lastRGCLon = lon; setMapMeta(); } catch (e) { try { const url = `https://geocoding-api.open-meteo.com/v1/reverse?latitude=${lat}&longitude=${lon}&language=ja`; const res = await fetch(url); const j = await res.json(); const name = j?.results?.[0]?.admin1; if (typeof name === "string") { prefName = name; addressText = name; } lastRGCTime = Date.now(); lastRGCLat = lat; lastRGCLon = lon; setMapMeta(); } catch { } } }
+        async function fetchElevation() { try { const url = `https://api.open-meteo.com/v1/elevation?latitude=${pos.lat}&longitude=${pos.lon}`; const res = await fetch(url); const j = await res.json(); elevation = j?.elevation?.[0] ?? null; } catch { elevation = null; } setCoordCard(); }
+        async function fetchCurrent() { try { const url = new URL("https://api.open-meteo.com/v1/forecast"); url.searchParams.set("latitude", String(pos.lat)); url.searchParams.set("longitude", String(pos.lon)); url.searchParams.set("timezone", "Asia/Tokyo"); url.searchParams.set("current", ["temperature_2m", "relative_humidity_2m", "apparent_temperature", "precipitation", "weather_code", "wind_speed_10m", "surface_pressure"].join(",")); const res = await fetch(url.toString()); const j = await res.json(); current = j.current ?? {}; setMapMeta(); setWindHumPresCard(); updateMarkerPopup(); } catch (e) { console.error(e); } }
+
+        // 警報
+        async function fetchWarningsLoop() { try { const prefCode = PREF_TO_JMA_CODE[prefName] ?? PREF_TO_JMA_CODE["東京都"]; const res = await fetch(`https://www.jma.go.jp/bosai/warning/data/warning/${prefCode}.json`); if (!res.ok) throw new Error("JMA warning fetch failed"); const j = await res.json(); const arr = j?.[0]?.areaTypes ?? j?.areaTypes ?? []; const texts = new Set(); for (const at of arr) for (const a of (at?.areas ?? [])) for (const w of (a?.warnings ?? [])) { const name = w?.name; if (typeof name === "string" && /\\D/.test(name)) texts.add(name); } warnings = [...texts]; warningUpdatedAt = j?.[0]?.reportDatetime ?? j?.reportDatetime ?? ""; renderWarnings(); } catch (e) { console.error(e); warnings = []; warningUpdatedAt = ""; renderWarnings(); } }
+
+        // 位置
+        function initGeo() { if (!navigator.geolocation) return afterGeo(); navigator.geolocation.getCurrentPosition((p) => { pos = { lat: p.coords.latitude, lon: p.coords.longitude }; afterGeo(); }, () => { afterGeo(); }, { enableHighAccuracy: true, maximumAge: 1000, timeout: 5000 }); navigator.geolocation.watchPosition((p) => { pos = { lat: p.coords.latitude, lon: p.coords.longitude }; updateMapPosition(); setCoordCard(); if (shouldReverseGeocode(pos.lat, pos.lon)) { reverseGeocodeDetailed(pos.lat, pos.lon).then(() => { fetchWarningsLoop(); }); fetchElevation(); } }, () => { }, { enableHighAccuracy: true, maximumAge: 2000, timeout: 5000 }); }
+        async function recenterToCurrent() { if (!navigator.geolocation) { updateMapPosition(); return; } navigator.geolocation.getCurrentPosition((p) => { pos = { lat: p.coords.latitude, lon: p.coords.longitude }; updateMapPosition(); setCoordCard(); reverseGeocodeDetailed(pos.lat, pos.lon).then(() => { fetchWarningsLoop(); }); fetchElevation(); }, () => { updateMapPosition(); }, { enableHighAccuracy: true, maximumAge: 0, timeout: 5000 }); }
+
+        async function afterGeo() { ensureMap(); updateMapPosition(); await reverseGeocodeDetailed(pos.lat, pos.lon); await fetchElevation(); setCoordCard(); await fetchCurrent(); await fetchWarningsLoop(); await refreshLiveNowcast(true); await loadNowcastTimes(); }
+
+        function startTimers() { setInterval(fetchCurrent, 1000); setInterval(fetchWarningsLoop, 60 * 1000); setInterval(() => refreshLiveNowcast(false), 1000); setInterval(loadNowcastTimes, 5 * 60 * 1000); }
+
+        // イベント
+        elTimeRange.addEventListener("input", () => { nowcastIndex = Number(elTimeRange.value); showTimelineOnce(); });
+        elPlayBtn.addEventListener("click", () => { playing ? stopPlay() : startPlay(); });
+        elLiveBackBtn.addEventListener("click", backToLive);
+        elManualRefreshFab.addEventListener("click", async () => { await fetchCurrent(); await refreshLiveNowcast(true); await fetchElevation(); await reverseGeocodeDetailed(pos.lat, pos.lon); await fetchWarningsLoop(); });
+        elLocateFab.addEventListener("click", recenterToCurrent);
+        window.addEventListener('resize', adjustZoomControlOffset);
+
+        // 起動
+        window.addEventListener("load", () => { initGeo(); startTimers(); });
+    </script>
+</body>
+
+</html>
